@@ -153,6 +153,35 @@ label.small{font-size:13px;color:var(--muted);display:block;margin:12px 0 4px}
   <button class="primary" id="btnSend2" style="width:100%">Stuur plaatje naar gordijn</button>
   <p style="font-size:12px;color:var(--muted);margin:8px 0 0">Wil je een plaatje aanpassen? Kies het hier en ga naar Tekenen.</p>
 </section>
+<section id="ctrlBox">
+  <h2>Op de controller zetten (loopt zonder app)</h2>
+  <p style="font-size:12px;color:var(--muted);margin:0 0 10px">De controller speelt dit zelf af. Daarna mag Bluefy dicht. Alleen bij controller-model 25025.</p>
+  <div class="cat" style="margin-top:0">Snelkeuze</div>
+  <div class="cards" id="ctrlQuick"></div>
+  <div class="cat">Zelf samenstellen</div>
+  <select id="ctrlMode" style="width:auto"><option value="move">Eén plaatje met beweging</option><option value="two">Twee plaatjes afwisselen</option></select>
+  <div id="ctrlMove" style="margin-top:10px">
+    <p style="font-size:12px;color:var(--muted);margin:0 0 6px">Gebruikt het plaatje dat nu in het voorbeeld staat.</p>
+    <select id="ctrlDir" style="width:auto">
+      <option value="9">Doorlopend naar links</option><option value="10">Doorlopend naar rechts</option><option value="7">Doorlopend omhoog</option><option value="8">Doorlopend omlaag</option>
+      <option value="5">Knipperen</option><option value="6">Ademen</option><option value="0">Stil</option>
+      <option value="3">Naar links</option><option value="4">Naar rechts</option><option value="1">Omhoog</option><option value="2">Omlaag</option>
+    </select>
+  </div>
+  <div id="ctrlTwo" class="hidden" style="margin-top:10px">
+    <div class="row">
+      <div style="text-align:center"><canvas id="slot1" width="120" height="120" style="width:80px;height:80px;border-radius:50%;background:#141414;display:block"></canvas><button id="btnSlot1" style="margin-top:6px;padding:6px 10px">Bewaar als beeld 1</button></div>
+      <div style="text-align:center"><canvas id="slot2" width="120" height="120" style="width:80px;height:80px;border-radius:50%;background:#141414;display:block"></canvas><button id="btnSlot2" style="margin-top:6px;padding:6px 10px">Bewaar als beeld 2</button></div>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin:6px 0 0">Kies een plaatje of teken iets, tik op "Bewaar als beeld 1", kies het tweede en tik op "Bewaar als beeld 2".</p>
+    <select id="ctrlPlay" style="width:auto;margin-top:8px"><option value="0">Afwisselen (knipper)</option><option value="1">Overvloeien (adem)</option></select>
+  </div>
+  <label class="small">Snelheid <span id="ctrlSpdV">40</span></label>
+  <input type="range" id="ctrlSpd" min="1" max="100" value="40">
+  <button class="primary" id="btnCtrl" style="width:100%;margin-top:12px">Zet op controller</button>
+  <p id="ctrlMsg" style="font-size:12px;color:var(--muted);margin:8px 0 0"></p>
+</section>
+
 </div>
 
 <!-- ============ GAMES ============ -->
@@ -1021,6 +1050,61 @@ setInterval(()=>{if(currentTab!=='animaties'||document.hidden)return;for(const t
   let lock=null;async function want(){if(!$('wake').checked){if(lock){try{await lock.release();}catch(e){}lock=null;}return;}
     try{if(navigator.wakeLock&&!lock){lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>{lock=null;});}}catch(e){log('Scherm-aan niet beschikbaar: '+e.message);}}
   $('wake').onchange=want;document.addEventListener('visibilitychange',()=>{if(!document.hidden)want();});document.addEventListener('pointerdown',want,{once:true});})();
+
+/* ===== store on controller (model 25025) ===== */
+let slots=[null,null];
+function wireOf(arr){const fx=$('flipX').checked,fy=$('flipY').checked,out=[];for(let x=0;x<N;x++)for(let y=0;y<N;y++){const sx=fx?N-1-x:x,sy=fy?N-1-y:y;out.push([x*N+y,arr[sy*N+sx]]);}return out;}
+function daPackets(arr,slot){const recs=wireOf(arr),pk=[];for(let i=0;i<recs.length;i+=79){const pl=[slot];recs.slice(i,i+79).forEach(([ix,c])=>pl.push(ix>>8,ix&255,c));pk.push(frameLegacy(0xDA,pl));}return pk;}
+function needLegacy(){if(!chr||!profile)throw new Error('Eerst verbinden met het gordijn.');if(isBSL())throw new Error('Deze functie is alleen uitgezocht voor controller-model 25025. Jouw model is '+profile.model+'.');}
+function stopLive(){if(game)stopGame();}
+async function ctrlMove(arr,dir,spd){needLegacy();stopLive();const keep=grid;grid=arr.slice();try{await uploadLegacy();}finally{grid=keep;}
+  await sleep(150);await write(frameLegacy(0xD0,[dir,+$('colBri').value,spd,1]));}
+async function ctrlTwo(a,b,play,spd){needLegacy();stopLive();const bri=+$('colBri').value;
+  await write(frameLegacy(0xD0,[5,0x64,0x64,7]));await sleep(30);
+  for(const [slot,arr] of [[1,a],[2,b]]){
+    await write(frameLegacy(0xD7,[slot,0]));await sleep(30);
+    if(slot===1){await write(frameLegacy(0xD0,[5,0x64,0x64,0]));await sleep(260);}
+    const pk=daPackets(arr,slot);
+    for(let i=0;i<pk.length;i++){$('ctrlMsg').textContent=`Beeld ${slot}: pakket ${i+1}/${pk.length}…`;await write(pk[i]);await sleep(300*SPD());}
+    await write(frameLegacy(0xD7,[slot,2]));await sleep(30);}
+  await write(frameLegacy(0xD0,[5,0x64,spd,2]));await sleep(30);
+  await write(frameLegacy(0xDC,[0]));await sleep(250);
+  await write(frameLegacy(0xD0,[play,bri,spd,2]));await sleep(200);
+  await write(frameLegacy(0xDC,[play]));}
+function gridOf(fn,t){const g=new Array(N*N).fill(OFF);fn(g,t||0);return g;}
+const fromAnim=(f,t)=>{const g=new Array(N*N).fill(OFF);f(t,g);return g;};
+const CTRL_QUICK=[
+ {n:'STAMPEDE scrolt',p:()=>gridOf(g=>PICS['Stampede']['STAMPEDE'](g)),mode:'move',dir:9,spd:35},
+ {n:'Stierkop ademt',p:()=>gridOf(g=>bullHead(g)),mode:'move',dir:6,spd:30},
+ {n:'Stier ↔ STAMPEDE',a:()=>gridOf(g=>bullSide(g)),b:()=>gridOf(g=>PICS['Stampede']['STAMPEDE'](g)),mode:'two',play:0,spd:30},
+ {n:'Stierkop kleuren',a:()=>gridOf(g=>bullHead(g,HUE.orange)),b:()=>gridOf(g=>bullHead(g,HUE.red)),mode:'two',play:1,spd:40},
+ {n:'Discobal flits',a:()=>fromAnim(discoFull,0),b:()=>fromAnim(discoFull,9),mode:'two',play:0,spd:55},
+ {n:'Smiley knipoog',a:()=>gridOf(g=>PICS['Happy hardcore']['Rave smiley'](g)),b:()=>{const g=gridOf(x=>PICS['Happy hardcore']['Rave smiley'](x));for(let y=4;y<9;y++)for(let x=11;x<16;x++)g[y*N+x]=HUE.yellow;for(let x=11;x<16;x++)g[6*N+x]=OFF;return g;},mode:'two',play:0,spd:25},
+ {n:'Kerstboom',a:()=>fromAnim((t,g)=>tree(g,t,true),0),b:()=>fromAnim((t,g)=>tree(g,t,true),4),mode:'two',play:0,spd:30},
+ {n:'Rasta golft',p:()=>gridOf(g=>PICS['Reggae']['Rasta'](g)),mode:'move',dir:8,spd:30},
+ {n:'Ska dambord loopt',p:()=>gridOf(g=>PICS['Ska']['Dambord'](g)),mode:'move',dir:9,spd:40}
+];
+async function runCtrl(job){
+  $('btnCtrl').disabled=true;$('ctrlMsg').textContent='Bezig met versturen…';
+  try{ if(job.mode==='move')await ctrlMove(job.arr,job.dir,job.spd);else await ctrlTwo(job.a,job.b,job.play,job.spd);
+    $('ctrlMsg').textContent='Staat op de controller. Je kunt Bluefy nu sluiten.';}
+  catch(e){$('ctrlMsg').textContent='Mislukt: '+e.message;log('Controller: '+e.message);}
+  finally{$('btnCtrl').disabled=false;}
+}
+(function(){
+  const box=$('ctrlQuick');
+  CTRL_QUICK.forEach(q=>{const prev=q.mode==='move'?q.p():q.a();const [d,cv]=card(q.n,()=>{
+      if(q.mode==='move'){const arr=q.p();loadPic(g=>arr.forEach((v,i)=>g[i]=v));guarded(()=>runCtrl({mode:'move',arr,dir:q.dir,spd:q.spd}));}
+      else{const a=q.a(),b=q.b();slots=[a,b];renderKick($('slot1'),a,false);renderKick($('slot2'),b,false);loadPic(g=>a.forEach((v,i)=>g[i]=v));guarded(()=>runCtrl({mode:'two',a,b,play:q.play,spd:q.spd}));}
+    });renderKick(cv,prev,false);box.appendChild(d);});
+  $('ctrlMode').onchange=()=>{const two=$('ctrlMode').value==='two';$('ctrlTwo').classList.toggle('hidden',!two);$('ctrlMove').classList.toggle('hidden',two);};
+  $('ctrlSpd').oninput=e=>$('ctrlSpdV').textContent=e.target.value;
+  $('btnSlot1').onclick=()=>{slots[0]=grid.slice();renderKick($('slot1'),slots[0],false);};
+  $('btnSlot2').onclick=()=>{slots[1]=grid.slice();renderKick($('slot2'),slots[1],false);};
+  $('btnCtrl').onclick=()=>guarded(async()=>{const spd=+$('ctrlSpd').value;
+    if($('ctrlMode').value==='move')await runCtrl({mode:'move',arr:grid.slice(),dir:+$('ctrlDir').value,spd});
+    else{if(!slots[0]||!slots[1]){$('ctrlMsg').textContent='Bewaar eerst beeld 1 en beeld 2.';return;}await runCtrl({mode:'two',a:slots[0],b:slots[1],play:+$('ctrlPlay').value,spd});}});
+})();
 buildPics();buildAnims();
 if(!navigator.bluetooth)$('noBt').classList.remove('hidden');
 showTab('licht');
