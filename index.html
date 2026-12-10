@@ -191,6 +191,10 @@ label.small{font-size:13px;color:var(--muted);display:block;margin:12px 0 4px}
   <h2>Live en animaties</h2>
   <label class="chk"><input type="checkbox" id="live" checked> Games en animaties live naar het gordijn</label>
   <label class="chk"><input type="checkbox" id="sync" checked> Animatie in de maat van het gordijn (elk beeld komt aan, in slow motion)</label>
+  <label class="small">Upload-snelheid: <span id="upSpeedV">Normaal</span></label>
+  <input type="range" id="upSpeed" min="0" max="3" step="1" value="0">
+  <p style="font-size:12px;color:var(--muted);margin:6px 0 0">Sneller = kortere pauzes tussen de Bluetooth-pakketten. Komen beelden half of niet meer aan, zet hem dan een stap terug. De tijd per beeld zie je onder het voorbeeld.</p>
+  <label class="chk"><input type="checkbox" id="wake" checked> Scherm aan houden (anders verbreekt iOS de verbinding)</label>
 </section>
 <section>
   <h2>Weergave</h2>
@@ -314,29 +318,30 @@ function wireFrame(){
   return out;
 }
 let poweredOn=false;
+function SPD(){const el=document.getElementById('upSpeed');return el?[1,0.6,0.35,0.15][+el.value]:1;}
 async function uploadLegacy(){
   const recs=wireFrame(), pk=[];
   for(let i=0;i<recs.length;i+=79){const pl=[1];recs.slice(i,i+79).forEach(([ix,c])=>pl.push(ix>>8,ix&255,c));pk.push(frameLegacy(0xDA,pl));}
   const d0=a=>frameLegacy(0xD0,[0,0x64,0x64,a]);
-  if(!poweredOn){await power(true);poweredOn=true;await sleep(120);}
-  await write(d0(3));await sleep(20);await write(d0(0));await sleep(260);
-  for(let i=0;i<pk.length;i++){progress(i+1,pk.length);await write(pk[i]);if(i<pk.length-1)await sleep(300);}
-  await sleep(1200);await write(d0(4));await sleep(25);await write(d0(1));await sleep(200);
+  if(!poweredOn){await power(true);poweredOn=true;await sleep(120*SPD());}
+  await write(d0(3));await sleep(20*SPD());await write(d0(0));await sleep(260*SPD());
+  for(let i=0;i<pk.length;i++){progress(i+1,pk.length);await write(pk[i]);if(i<pk.length-1)await sleep(300*SPD());}
+  await sleep(1200*SPD());await write(d0(4));await sleep(25*SPD());await write(d0(1));await sleep(200*SPD());
 }
 async function uploadBSL(){
   const recs=wireFrame(), pk=[];
   for(let i=0;i<recs.length;i+=30){const pl=[0];recs.slice(i,i+30).forEach(([ix,c])=>pl.push(ix>>8,ix&255,c));pk.push(frameBSL(0xDA,pl));}
   const pal=frameLegacy(0xA6,[...Array(0xB2).keys()]);
   const d0=f=>frameBSL(0xD0,f);
-  const ctl=async b=>{const w=waitReply(d=>d[1]===0xD0,1500);await write(b);await w;await sleep(30);};
-  await write(pal);await sleep(120);
+  const ctl=async b=>{const w=waitReply(d=>d[1]===0xD0,Math.max(300,1500*SPD()));await write(b);await w;await sleep(30*SPD());};
+  await write(pal);await sleep(120*SPD());
   await ctl(d0([0x00,0x64,0x46,0x06]));
   await ctl(d0([0x0A,0x64,0x64,0x03]));
   await ctl(d0([0x0A,0x64,0x64,0x00]));
-  for(let i=0;i<pk.length;i++){progress(i+1,pk.length);await write(pk[i]);await sleep(60);}
+  for(let i=0;i<pk.length;i++){progress(i+1,pk.length);await write(pk[i]);await sleep(60*SPD());}
   await ctl(d0([0x0A,0x64,0x64,0x04]));
   await ctl(d0([0x0A,0x64,0x64,0x01]));
-  await write(pal);await sleep(120);
+  await write(pal);await sleep(120*SPD());
   await ctl(d0([0x00,0x64,0x46,0x05]));
 }
 let liveFrame=false;
@@ -1008,6 +1013,14 @@ function buildAnims(){
 }
 setInterval(()=>{if(currentTab!=='animaties'||document.hidden)return;for(const th of thumbs){th.t+=2;th.g.fill(OFF);th.f(th.t,th.g);renderKick(th.cv,th.g,false);}},160);
 
+
+/* upload speed + keep screen awake */
+(function(){const L=['Normaal','Snel','Sneller','Turbo (experimenteel)'];const el=$('upSpeed');
+  try{const v=localStorage.getItem('upSpeed');if(v!==null)el.value=v;}catch(e){}
+  const upd=()=>{$('upSpeedV').textContent=L[+el.value];try{localStorage.setItem('upSpeed',el.value);}catch(e){}};el.oninput=upd;upd();
+  let lock=null;async function want(){if(!$('wake').checked){if(lock){try{await lock.release();}catch(e){}lock=null;}return;}
+    try{if(navigator.wakeLock&&!lock){lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>{lock=null;});}}catch(e){log('Scherm-aan niet beschikbaar: '+e.message);}}
+  $('wake').onchange=want;document.addEventListener('visibilitychange',()=>{if(!document.hidden)want();});document.addEventListener('pointerdown',want,{once:true});})();
 buildPics();buildAnims();
 if(!navigator.bluetooth)$('noBt').classList.remove('hidden');
 showTab('licht');
