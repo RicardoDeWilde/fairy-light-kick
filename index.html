@@ -178,7 +178,7 @@ label.small{font-size:13px;color:var(--muted);display:block;margin:12px 0 4px}
   </div>
   <label class="small">Snelheid <span id="ctrlSpdV">40</span></label>
   <input type="range" id="ctrlSpd" min="1" max="100" value="40">
-  <button class="primary" id="btnCtrl" style="width:100%;margin-top:12px">Zet op controller</button>
+  <div class="row" style="margin-top:12px"><button id="btnCtrlPrev" class="grow">▶ Voorbeeld</button><button class="primary grow" id="btnCtrl">Zet op controller</button></div>
   <p id="ctrlMsg" style="font-size:12px;color:var(--muted);margin:8px 0 0"></p>
 </section>
 
@@ -519,7 +519,7 @@ function stopGame(){game=null;clearInterval(gTimer);gTimer=null;$('btnGame').tex
 async function liveLoop(){
   if(liveRunning)return;liveRunning=true;
   while(game){
-    if($('live').checked&&chr&&profile&&dirty&&!busy){
+    if($('live').checked&&chr&&profile&&dirty&&!busy&&!game.noLive){
       dirty=false;busy=true;liveFrame=true;const t=performance.now();
       try{isBSL()?await uploadBSL():await uploadLegacy();}catch(e){log('Live fout: '+e.message);await sleep(1000);}
       finally{busy=false;liveFrame=false;}
@@ -1029,7 +1029,7 @@ $('preview').addEventListener('pointerup',e=>{if(!pvSwipe||!game)return;const dx
 /* send buttons */
 $('btnSend2').onclick=()=>guarded(sendPicture);
 $('btnStopAnim').onclick=()=>{if(game)stopGame();$('animName').textContent='';document.querySelectorAll('#animBox .card').forEach(c=>c.classList.remove('sel'));};
-const _stopGame=stopGame;stopGame=function(){_stopGame();$('animName').textContent='';document.querySelectorAll('#animBox .card').forEach(c=>c.classList.remove('sel'));};
+const _stopGame=stopGame;stopGame=function(){const wasPrev=game&&game.ctrlPreview;_stopGame();if(wasPrev)moveSrc=null;$('animName').textContent='';document.querySelectorAll('#animBox .card').forEach(c=>c.classList.remove('sel'));};
 
 /* picture cards */
 function card(name,onClick){const d=document.createElement('div');d.className='card';const cv=document.createElement('canvas');cv.width=cv.height=120;const s=document.createElement('span');s.textContent=name;d.append(cv,s);d.onclick=()=>onClick(d);return [d,cv];}
@@ -1074,7 +1074,7 @@ let slots=[null,null];
 function wireOf(arr){const fx=$('flipX').checked,fy=$('flipY').checked,out=[];for(let x=0;x<N;x++)for(let y=0;y<N;y++){const sx=fx?N-1-x:x,sy=fy?N-1-y:y;out.push([x*N+y,arr[sy*N+sx]]);}return out;}
 function daPackets(arr,slot){const recs=wireOf(arr),pk=[];for(let i=0;i<recs.length;i+=79){const pl=[slot];recs.slice(i,i+79).forEach(([ix,c])=>pl.push(ix>>8,ix&255,c));pk.push(frameLegacy(0xDA,pl));}return pk;}
 function needLegacy(){if(!chr||!profile)throw new Error('Eerst verbinden met het gordijn.');if(isBSL())throw new Error('Deze functie is alleen uitgezocht voor controller-model 25025. Jouw model is '+profile.model+'.');}
-function stopLive(){if(game)stopGame();}
+function stopLive(){if(game&&!game.ctrlPreview)stopGame();}
 async function ctrlMove(arr,dir,spd){needLegacy();stopLive();const keep=grid;grid=arr.slice();try{await uploadLegacy();}finally{grid=keep;}
   await sleep(150);await write(frameLegacy(0xD0,[dir,+$('colBri').value,spd,1]));}
 async function ctrlTwo(a,b,play,spd){needLegacy();stopLive();const bri=+$('colBri').value;
@@ -1111,18 +1111,50 @@ async function runCtrl(job){
   catch(e){$('ctrlMsg').textContent='Mislukt: '+e.message;log('Controller: '+e.message);}
   finally{$('btnCtrl').disabled=false;}
 }
+let moveSrc=null;
+function ctrlPeriod(spd){return 250+2750*(1-spd/100);}
+function startCtrlPreview(){
+  const mode=$('ctrlMode').value,spd=+$('ctrlSpd').value;
+  if(game&&!game.ctrlPreview)stopGame();
+  if(!game){editorBackup=grid.slice();if(mode==='move')moveSrc=grid.slice();}
+  else if(mode==='move'&&!moveSrc)moveSrc=editorBackup.slice();
+  if(mode==='two'&&(!slots[0]||!slots[1])){$('ctrlMsg').textContent='Bewaar eerst beeld 1 en beeld 2 voor een voorbeeld.';if(game&&game.ctrlPreview)stopGame();return;}
+  const dir=+$('ctrlDir').value,play=+$('ctrlPlay').value,t0=performance.now(),P=ctrlPeriod(spd);
+  game={anim:true,noLive:true,ctrlPreview:true,tick(){render();},step(){},input(){},
+    status(){return 'Voorbeeld van de controller (tempo is een schatting)';},
+    draw(g){const ms=performance.now()-t0;
+      if(mode==='two'){const A=slots[0],B=slots[1];
+        if(play===0){const src=Math.floor(ms/P)%2?B:A;for(let i=0;i<N*N;i++)g[i]=src[i];}
+        else{const al=0.5-0.5*Math.cos(ms/P*Math.PI);for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=y*N+x;g[i]=(al>(BAYER[(y&3)*4+(x&3)]+0.5)/16)?B[i]:A[i];}}
+        return;}
+      const S0=moveSrc;const pxs=(2+spd*0.18)*ms/1000;
+      if(dir===0){for(let i=0;i<N*N;i++)g[i]=S0[i];return;}
+      if(dir===5){const on=Math.floor(ms/P)%2===0;for(let i=0;i<N*N;i++)g[i]=on?S0[i]:OFF;return;}
+      if(dir===6){const br=0.08+0.92*(0.5+0.5*Math.cos(ms/P*Math.PI));for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=y*N+x;if(S0[i]!==OFF)shade(g,x,y,br,S0[i]);}return;}
+      const o=Math.floor(pxs)%N;let dx=0,dy=0;
+      if(dir===9||dir===3)dx=o;if(dir===10||dir===4)dx=-o;if(dir===7||dir===1)dy=o;if(dir===8||dir===2)dy=-o;
+      for(let y=0;y<N;y++)for(let x=0;x<N;x++)g[y*N+x]=S0[(((y+dy)%N+N)%N)*N+(((x+dx)%N+N)%N)];}};
+  paused=false;$('btnStop').classList.remove('hidden');render();restartTimer();
+  $('ctrlMsg').textContent='Voorbeeld loopt bovenaan. Tevreden? Tik op "Zet op controller".';
+}
 (function(){
   const box=$('ctrlQuick');
-  CTRL_QUICK.forEach(q=>{const prev=q.mode==='move'?q.p():q.a();const [d,cv]=card(q.n,()=>{
-      if(q.mode==='move'){const arr=q.p();loadPic(g=>arr.forEach((v,i)=>g[i]=v));guarded(()=>runCtrl({mode:'move',arr,dir:q.dir,spd:q.spd}));}
-      else{const a=q.a(),b=q.b();slots=[a,b];renderKick($('slot1'),a,false);renderKick($('slot2'),b,false);loadPic(g=>a.forEach((v,i)=>g[i]=v));guarded(()=>runCtrl({mode:'two',a,b,play:q.play,spd:q.spd}));}
+  CTRL_QUICK.forEach(q=>{const prev=q.mode==='move'?q.p():q.a();const [d,cv]=card(q.n,el=>{
+      box.querySelectorAll('.card').forEach(c=>c.classList.remove('sel'));el.classList.add('sel');
+      if(game)stopGame();
+      $('ctrlMode').value=q.mode;$('ctrlMode').onchange();$('ctrlSpd').value=q.spd;$('ctrlSpdV').textContent=q.spd;
+      if(q.mode==='move'){const arr=q.p();loadPic(g=>arr.forEach((v,i)=>g[i]=v));moveSrc=arr.slice();$('ctrlDir').value=q.dir;}
+      else{const a=q.a(),b=q.b();slots=[a,b];renderKick($('slot1'),a,false);renderKick($('slot2'),b,false);loadPic(g=>a.forEach((v,i)=>g[i]=v));$('ctrlPlay').value=q.play;}
+      startCtrlPreview();
     });renderKick(cv,prev,false);box.appendChild(d);});
-  $('ctrlMode').onchange=()=>{const two=$('ctrlMode').value==='two';$('ctrlTwo').classList.toggle('hidden',!two);$('ctrlMove').classList.toggle('hidden',two);};
-  $('ctrlSpd').oninput=e=>$('ctrlSpdV').textContent=e.target.value;
-  $('btnSlot1').onclick=()=>{slots[0]=grid.slice();renderKick($('slot1'),slots[0],false);};
-  $('btnSlot2').onclick=()=>{slots[1]=grid.slice();renderKick($('slot2'),slots[1],false);};
+  $('ctrlMode').onchange=()=>{const two=$('ctrlMode').value==='two';$('ctrlTwo').classList.toggle('hidden',!two);$('ctrlMove').classList.toggle('hidden',two);if(game&&game.ctrlPreview)startCtrlPreview();};
+  $('ctrlSpd').oninput=e=>{$('ctrlSpdV').textContent=e.target.value;if(game&&game.ctrlPreview)startCtrlPreview();};
+  $('ctrlDir').onchange=$('ctrlPlay').onchange=()=>{if(game&&game.ctrlPreview)startCtrlPreview();};
+  const saveSlot=k=>{if(game&&game.ctrlPreview)stopGame();slots[k]=grid.slice();renderKick($('slot'+(k+1)),slots[k],false);};
+  $('btnSlot1').onclick=()=>saveSlot(0);$('btnSlot2').onclick=()=>saveSlot(1);
+  $('btnCtrlPrev').onclick=()=>{if(game&&game.ctrlPreview){stopGame();moveSrc=null;$('ctrlMsg').textContent='';}else{moveSrc=null;startCtrlPreview();}};
   $('btnCtrl').onclick=()=>guarded(async()=>{const spd=+$('ctrlSpd').value;
-    if($('ctrlMode').value==='move')await runCtrl({mode:'move',arr:grid.slice(),dir:+$('ctrlDir').value,spd});
+    if($('ctrlMode').value==='move'){const arr=(game&&game.ctrlPreview&&moveSrc)?moveSrc.slice():grid.slice();await runCtrl({mode:'move',arr,dir:+$('ctrlDir').value,spd});}
     else{if(!slots[0]||!slots[1]){$('ctrlMsg').textContent='Bewaar eerst beeld 1 en beeld 2.';return;}await runCtrl({mode:'two',a:slots[0],b:slots[1],play:+$('ctrlPlay').value,spd});}});
 })();
 buildPics();buildAnims();
